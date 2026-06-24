@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>タイムゾーンオフセット重複時間帯計算</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background-color: #030712; }
+  .slot { min-width: 2.6%; }
+  select option { background: #1f2937; }
+  .city-chip { transition: all 0.15s; }
+</style>
+</head>
+<body class="bg-gray-950 text-gray-100 min-h-screen font-sans">
+<div class="max-w-6xl mx-auto p-4">
+  <h1 class="text-2xl font-bold text-white mb-1">タイムゾーンオフセット重複時間帯計算</h1>
+  <p class="text-gray-400 text-sm mb-6">複数都市の業務時間重複スロットをリアルタイム表示</p>
+
+  <div class="grid grid-cols-1 xl:grid-cols-4 gap-5">
+    <!-- City Selector -->
+    <div class="xl:col-span-1 bg-gray-900 rounded-xl p-4 border border-gray-800">
+      <h2 class="text-sm font-semibold text-gray-300 mb-3">都市を選択（最大6都市）</h2>
+      <div class="space-y-1.5 mb-4 max-h-96 overflow-y-auto pr-1" id="cityList"></div>
+      <div class="mt-3 pt-3 border-t border-gray-800">
+        <p class="text-xs text-gray-500 mb-1">業務時間 (ローカル)</p>
+        <div class="flex gap-1 items-center text-xs">
+          <input id="workStart" type="number" min="0" max="23" value="9" class="w-12 bg-gray-800 border border-gray-700 rounded px-2 py-1 text-center text-gray-100 focus:outline-none focus:border-blue-500" aria-label="業務開始時刻">
+          <span class="text-gray-500">〜</span>
+          <input id="workEnd" type="number" min="1" max="24" value="18" class="w-12 bg-gray-800 border border-gray-700 rounded px-2 py-1 text-center text-gray-100 focus:outline-none focus:border-blue-500" aria-label="業務終了時刻">
+          <span class="text-gray-500">時</span>
+          <button onclick="renderAll()" class="ml-auto bg-blue-600 hover:bg-blue-700 text-white px-2 py-1 rounded text-xs transition" aria-label="更新">更新</button>
+        </div>
+      </div>
+      <button onclick="saveSettings()" class="mt-3 w-full bg-gray-700 hover:bg-gray-600 text-white py-1.5 rounded text-xs transition" aria-label="設定を保存">設定を保存</button>
+    </div>
+
+    <!-- Main Content -->
+    <div class="xl:col-span-3 space-y-5">
+      <!-- Current Time Cards -->
+      <div id="timeCards" class="grid grid-cols-2 md:grid-cols-3 gap-3"></div>
+
+      <!-- Gantt Chart -->
+      <div class="bg-gray-900 rounded-xl p-4 border border-gray-800">
+        <h2 class="text-sm font-semibold text-gray-300 mb-4">24時間タイムラインガントチャート（UTC基準）</h2>
+        <!-- Hour labels -->
+        <div class="flex mb-1 ml-24">
+          <div class="flex w-full text-xs text-gray-600">
+            <span class="flex-none" style="width:4.16%">0</span>
+            <span class="flex-none" style="width:4.16%">1</span>
+            <span class="flex-none" style="width:4.16%">2</span>
+            <span class="flex-none" style="width:4.16%">3</span>
+            <span class="flex-none" style="width:4.16%">4</span>
+            <span class="flex-none" style="width:4.16%">5</span>
+            <span class="flex-none" style="width:4.16%">6</span>
+            <span class="flex-none" style="width:4.16%">7</span>
+            <span class="flex-none" style="width:4.16%">8</span>
+            <span class="flex-none" style="width:4.16%">9</span>
+            <span class="flex-none" style="width:4.16%">10</span>
+            <span class="flex-none" style="width:4.16%">11</span>
+            <span class="flex-none" style="width:4.16%">12</span>
+            <span class="flex-none" style="width:4.16%">13</span>
+            <span class="flex-none" style="width:4.16%">14</span>
+            <span class="flex-none" style="width:4.16%">15</span>
+            <span class="flex-none" style="width:4.16%">16</span>
+            <span class="flex-none" style="width:4.16%">17</span>
+            <span class="flex-none" style="width:4.16%">18</span>
+            <span class="flex-none" style="width:4.16%">19</span>
+            <span class="flex-none" style="width:4.16%">20</span>
+            <span class="flex-none" style="width:4.16%">21</span>
+            <span class="flex-none" style="width:4.16%">22</span>
+            <span class="flex-none" style="width:4.16%">23</span>
+          </div>
+        </div>
+        <div id="ganttRows" class="space-y-1.5"></div>
+        <!-- Overlap Row -->
+        <div class="mt-3 pt-3 border-t border-gray-800">
+          <div class="flex items-center">
+            <span class="text-xs text-gray-400 font-semibold w-24 flex-shrink-0">全員重複</span>
+            <div id="overlapRow" class="flex flex-1 h-6 rounded overflow-hidden"></div>
+          </div>
+        </div>
+        <div id="overlapInfo" class="mt-3 text-sm"></div>
+      </div>
+
+      <!-- Best Slots -->
+      <div id="bestSlots" class="bg-gray-900 rounded-xl p-4 border border-gray-800 hidden">
+        <h2 class="text-sm font-semibold text-gray-300 mb-3">ベストミーティングスロット</h2>
+        <div id="bestSlotsContent"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const CITIES = [
+  { name:'東京', tz:'Asia/Tokyo', offset:9 },
+  { name:'ニューヨーク', tz:'America/New_York', offset:-5 },
+  { name:'ロンドン', tz:'Europe/London', offset:0 },
+  { name:'ベルリン', tz:'Europe/Berlin', offset:1 },
+  { name:'シドニー', tz:'Australia/Sydney', offset:10 },
+  { name:'シンガポール', tz:'Asia/Singapore', offset:8 },
+  { name:'ムンバイ', tz:'Asia/Kolkata', offset:5.5 },
+  { name:'サンフランシスコ', tz:'America/Los_Angeles', offset:-8 },
+  { name:'トロント', tz:'America/Toronto', offset:-5 },
+  { name:'ドバイ', tz:'Asia/Dubai', offset:4 },
+  { name:'ソウル', tz:'Asia/Seoul', offset:9 },
+  { name:'バンコク', tz:'Asia/Bangkok', offset:7 },
+  { name:'上海', tz:'Asia/Shanghai', offset:8 },
+  { name:'パリ', tz:'Europe/Paris', offset:1 },
+  { name:'アムステルダム', tz:'Europe/Amsterdam', offset:1 },
+  { name:'フランクフルト', tz:'Europe/Berlin', offset:1 },
+  { name:'モスクワ', tz:'Europe/Moscow', offset:3 },
+  { name:'リアド', tz:'Asia/Riyadh', offset:3 },
+  { name:'ヨハネスブルグ', tz:'Africa/Johannesburg', offset:2 },
+  { name:'カイロ', tz:'Africa/Cairo', offset:2 },
+  { name:'ラゴス', tz:'Africa/Lagos', offset:1 },
+  { name:'サンパウロ', tz:'America/Sao_Paulo', offset:-3 },
+  { name:'メキシコシティ', tz:'America/Mexico_City', offset:-6 },
+  { name:'ブエノスアイレス', tz:'America/Argentina/Buenos_Aires', offset:-3 },
+  { name:'シカゴ', tz:'America/Chicago', offset:-6 },
+  { name:'デンバー', tz:'America/Denver', offset:-7 },
+  { name:'ホノルル', tz:'Pacific/Honolulu', offset:-10 },
+  { name:'オークランド', tz:'Pacific/Auckland', offset:12 },
+  { name:'ヘルシンキ', tz:'Europe/Helsinki', offset:2 },
+  { name:'ストックホルム', tz:'Europe/Stockholm', offset:1 },
+];
+
+const CITY_COLORS = ['#3b82f6','#10b981','#f59e0b','#ef4444','#8b5cf6','#ec4899'];
+
+let selected = ['東京','ニューヨーク','ロンドン'];
+
+function loadSettings() {
+  try {
+    const s = JSON.parse(localStorage.getItem('tz_settings') || '{}');
+    if (s.selected) selected = s.selected;
+    if (s.workStart !== undefined) document.getElementById('workStart').value = s.workStart;
+    if (s.workEnd !== undefined) document.getElementById('workEnd').value = s.workEnd;
+  } catch {}
+}
+function saveSettings() {
+  localStorage.setItem('tz_settings', JSON.stringify({
+    selected, workStart: +document.getElementById('workStart').value,
+    workEnd: +document.getElementById('workEnd').value,
+  }));
+  const btn = event.target; btn.textContent = '保存済！';
+  setTimeout(() => btn.textContent = '設定を保存', 2000);
+}
+
+function getOffsetHours(city) {
+  // Use real offset from DST-aware calculation
+  try {
+    const now = new Date();
+    const utcMs = now.getTime() + now.getTimezoneOffset()*60000;
+    const formatter = new Intl.DateTimeFormat('en-US', { timeZone: city.tz, hour:'2-digit', minute:'2-digit', hour12:false });
+    const parts = formatter.formatToParts(now);
+    const h = +parts.find(p=>p.type==='hour').value;
+    const m = +parts.find(p=>p.type==='minute').value;
+    const utcH = (utcMs / 3600000) % 24;
+    // Calculate offset
+    let offset = h + m/60 - ((now.getUTCHours()) + now.getUTCMinutes()/60);
+    if (offset > 14) offset -= 24;
+    if (offset < -12) offset += 24;
+    return offset;
+  } catch { return city.offset; }
+}
+
+function getCurrentHourInCity(city) {
+  try {
+    const formatter = new Intl.DateTimeFormat('ja-JP', { timeZone: city.tz, hour:'2-digit', minute:'2-digit', hour12:false });
+    const parts = formatter.formatToParts(new Date());
+    const h = +parts.find(p=>p.type==='hour').value;
+    const m = +parts.find(p=>p.type==='minute').value;
+    return h + m/60;
+  } catch { return (new Date().getUTCHours() + city.offset + 24) % 24; }
+}
+
+function formatTimeInCity(city) {
+  try {
+    return new Intl.DateTimeFormat('ja-JP', { timeZone: city.tz, hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false }).format(new Date());
+  } catch {
+    const h = Math.floor((new Date().getUTCHours() + city.offset + 24) % 24);
+    return String(h).padStart(2,'0') + ':' + String(new Date().getMinutes()).padStart(2,'0');
+  }
+}
+
+function buildCityList() {
+  const container = document.getElementById('cityList');
+  container.innerHTML = CITIES.map((c,i) => {
+    const isSelected = selected.includes(c.name);
+    const idx = selected.indexOf(c.name);
+    const color = idx >= 0 ? CITY_COLORS[idx] : '#4b5563';
+    return `<button onclick="toggleCity('${c.name}')" class="city-chip w-full flex items-center gap-2 text-left px-2 py-1 rounded hover:bg-gray-800 transition" aria-pressed="${isSelected}" aria-label="${c.name}を${isSelected?'選択解除':'選択'}">
+      <span class="w-3 h-3 rounded-full flex-shrink-0" style="background:${isSelected ? color : '#374151'}"></span>
+      <span class="text-sm ${isSelected ? 'text-white font-medium' : 'text-gray-400'}">${c.name}</span>
+      <span class="text-xs text-gray-600 ml-auto">${c.offset >= 0 ? '+'+c.offset : c.offset}</span>
+    </button>`;
+  }).join('');
+}
+
+function toggleCity(name) {
+  if (selected.includes(name)) {
+    selected = selected.filter(c => c !== name);
+  } else if (selected.length < 6) {
+    selected.push(name);
+  }
+  renderAll();
+}
+
+function renderTimeCards() {
+  const container = document.getElementById('timeCards');
+  container.innerHTML = selected.map((name, i) => {
+    const city = CITIES.find(c => c.name === name);
+    if (!city) return '';
+    const color = CITY_COLORS[i];
+    const timeStr = formatTimeInCity(city);
+    const localH = getCurrentHourInCity(city);
+    const ws = +document.getElementById('workStart').value;
+    const we = +document.getElementById('workEnd').value;
+    const isWork = localH >= ws && localH < we;
+    return `<div class="bg-gray-900 rounded-xl p-3 border-2 transition" style="border-color:${color}44">
+      <div class="flex items-center gap-2 mb-1">
+        <span class="w-2 h-2 rounded-full flex-shrink-0" style="background:${color}"></span>
+        <span class="text-xs font-semibold text-gray-300">${city.name}</span>
+        <span class="ml-auto text-xs ${isWork ? 'text-green-400' : 'text-gray-600'}">${isWork ? '🟢業務中' : '⚫休憩中'}</span>
+      </div>
+      <div class="text-2xl font-mono font-bold" style="color:${color}">${timeStr}</div>
+      <div class="text-xs text-gray-500 mt-1">UTC${city.offset >= 0 ? '+'+city.offset : city.offset}</div>
+    </div>`;
+  }).join('');
+}
+
+function renderGantt() {
+  const ws = +document.getElementById('workStart').value;
+  const we = +document.getElementById('workEnd').value;
+  const rows = document.getElementById('ganttRows');
+  const utcNow = new Date().getUTCHours() + new Date().getUTCMinutes()/60;
+
+  rows.innerHTML = selected.map((name, i) => {
+    const city = CITIES.find(c => c.name === name);
+    if (!city) return '';
+    const color = CITY_COLORS[i];
+    // Work hours in UTC
+    const localOffset = getOffsetHours(city);
+    const workStartUTC = ((ws - localOffset) % 24 + 24) % 24;
+    const workEndUTC = ((we - localOffset) % 24 + 24) % 24;
+
+    const slots = Array(24).fill(0).map((_,h) => {
+      let inWork = false;
+      if (workStartUTC < workEndUTC) { inWork = h >= workStartUTC && h < workEndUTC; }
+      else { inWork = h >= workStartUTC || h < workEndUTC; }
+      return inWork;
+    });
+
+    const nowMarker = Math.floor(utcNow);
+    return `<div class="flex items-center gap-1">
+      <span class="text-xs text-gray-400 w-24 flex-shrink-0 truncate" title="${city.name}">${city.name}</span>
+      <div class="flex flex-1 h-5 rounded overflow-hidden">
+        ${slots.map((s,h) => `<div class="flex-1 ${s ? '' : 'bg-gray-800'} relative ${h === nowMarker ? 'ring-1 ring-white/30' : ''}" style="${s ? 'background:'+color+'66' : ''}" title="${h}:00 ${city.name}時刻: ${((h + getOffsetHours(city) % 24 + 24) % 24).toString().padStart(2,'0')}:00"></div>`).join('')}
+      </div>
+    </div>`;
+  }).join('');
+
+  // Overlap calculation
+  if (!selected.length) return;
+  const overlapCounts = Array(24).fill(0);
+  selected.forEach(name => {
+    const city = CITIES.find(c => c.name === name);
+    if (!city) return;
+    const localOffset = getOffsetHours(city);
+    const workStartUTC = ((ws - localOffset) % 24 + 24) % 24;
+    const workEndUTC = ((we - localOffset) % 24 + 24) % 24;
+    for (let h = 0; h < 24; h++) {
+      let inWork = false;
+      if (workStartUTC < workEndUTC) { inWork = h >= workStartUTC && h < workEndUTC; }
+      else { inWork = h >= workStartUTC || h < workEndUTC; }
+      if (inWork) overlapCounts[h]++;
+    }
+  });
+
+  const maxCount = selected.length;
+  const overlapRow = document.getElementById('overlapRow');
+  overlapRow.innerHTML = overlapCounts.map((c,h) => {
+    const ratio = c / maxCount;
+    let bg = 'bg-gray-800';
+    if (c === maxCount && maxCount > 0) bg = 'bg-green-500';
+    else if (ratio >= 0.5) bg = 'bg-green-900';
+    else if (ratio > 0) bg = 'bg-yellow-900/60';
+    return `<div class="flex-1 h-6 ${bg} ${h === Math.floor(utcNow) ? 'ring-1 ring-white/30' : ''}" title="UTC ${h}:00 — ${c}/${maxCount}都市が業務時間内"></div>`;
+  }).join('');
+
+  const fullOverlap = overlapCounts.reduce((acc, c, h) => c === maxCount && maxCount > 0 ? [...acc, h] : acc, []);
+  const overlapInfo = document.getElementById('overlapInfo');
+  if (fullOverlap.length) {
+    const ranges = groupConsecutive(fullOverlap);
+    overlapInfo.innerHTML = `<div class="bg-green-950/50 border border-green-900/50 rounded-lg px-4 py-2">
+      <span class="text-green-400 font-semibold">✓ 全員が業務時間内のUTCスロット:</span>
+      <span class="text-green-300 ml-2">${ranges.map(r => r.length===1 ? `${r[0]}:00` : `${r[0]}:00〜${r[r.length-1]+1}:00`).join('、')}</span>
+    </div>`;
+    renderBestSlots(fullOverlap);
+  } else {
+    // Best options
+    const maxOverlap = Math.max(...overlapCounts);
+    const best = overlapCounts.reduce((acc, c, h) => c === maxOverlap ? [...acc, h] : acc, []);
+    overlapInfo.innerHTML = `<div class="bg-yellow-950/50 border border-yellow-900/50 rounded-lg px-4 py-2">
+      <span class="text-yellow-400 font-semibold">⚠ 全員重複なし。最多重複 (${maxOverlap}/${maxCount}都市) のUTCスロット:</span>
+      <span class="text-yellow-300 ml-2">${best.slice(0,6).map(h=>`${h}:00`).join('、')}</span>
+    </div>`;
+    document.getElementById('bestSlots').classList.add('hidden');
+  }
+}
+
+function groupConsecutive(arr) {
+  const result = []; let current = [arr[0]];
+  for (let i = 1; i < arr.length; i++) {
+    if (arr[i] === arr[i-1]+1) { current.push(arr[i]); }
+    else { result.push(current); current = [arr[i]]; }
+  }
+  result.push(current); return result;
+}
+
+function renderBestSlots(hours) {
+  const panel = document.getElementById('bestSlots');
+  const content = document.getElementById('bestSlotsContent');
+  if (!hours.length) { panel.classList.add('hidden'); return; }
+  panel.classList.remove('hidden');
+  const ranges = groupConsecutive(hours);
+  content.innerHTML = `<div class="space-y-2">${ranges.slice(0,3).map(r => {
+    const utcH = r[0];
+    const localTimes = selected.map(name => {
+      const city = CITIES.find(c => c.name === name);
+      if (!city) return '';
+      const localH = ((utcH + getOffsetHours(city)) % 24 + 24) % 24;
+      return `<span class="text-xs bg-gray-800 px-2 py-0.5 rounded">${city.name}: ${Math.floor(localH).toString().padStart(2,'0')}:00</span>`;
+    }).join('');
+    return `<div class="bg-green-950/30 border border-green-900/40 rounded-lg px-4 py-2">
+      <div class="font-semibold text-green-300 mb-1">UTC ${r[0]}:00〜${r[r.length-1]+1}:00 (${r.length}時間)</div>
+      <div class="flex flex-wrap gap-1">${localTimes}</div>
+    </div>`;
+  }).join('')}</div>`;
+}
+
+function renderAll() {
+  buildCityList();
+  renderTimeCards();
+  renderGantt();
+}
+
+// Auto-refresh every 30s
+loadSettings();
+renderAll();
+setInterval(renderAll, 30000);
+</script>
+</body>
+</html>
